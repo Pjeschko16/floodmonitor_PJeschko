@@ -19,7 +19,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest(properties = "simulation.enabled=false")
+@SpringBootTest(properties = {"simulation.enabled=false", "grpc.server.port=0"})
 @AutoConfigureMockMvc
 class StationApiTests {
     @Autowired private MockMvc mockMvc;

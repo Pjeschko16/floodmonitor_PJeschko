@@ -1,8 +1,8 @@
-# Flood Monitor – REST-Schnittstelle für ein Hochwasser-Frühwarnsystem
+# Flood Monitor – REST- und gRPC-Schnittstelle für ein Hochwasser-Frühwarnsystem
 
 Flood Monitor ist eine Spring-Boot-Anwendung, die fünf Messstationen simuliert und Stations- sowie Messdaten über eine REST-API bereitstellt. Die API unterstützt JSON und XML. Ein jQuery-Webclient zeigt die Stationsdaten in einer Tabelle.
 
-Diese README beschreibt den aktuellen Code. Die ausführlichere Gesprächsunterlage mit Simulationsregeln und offenen Punkten steht in [Dokumentation.md](Dokumentation.md); eine kurze Verlaufssummary der KI-Unterstützung steht in [AI.md](AI.md).
+Diese README beschreibt REST und die ergänzte gRPC-Schnittstelle. Die Aufgabenanforderungen sind in [TASK.md](TASK.md) festgehalten.
 
 ## Inhalt des Projekts
 
@@ -12,6 +12,8 @@ Diese README beschreibt den aktuellen Code. Die ausführlichere Gesprächsunterl
 | Browserclient                         | `src/main/resources/static/index.html`                                   |
 | Build-Konfiguration                   | `build.gradle`, `settings.gradle`, `gradlew`, `gradlew.bat`              |
 | automatisierte Tests                  | `src/test/java/com/example/floodmonitor/StationApiTests.java`            |
+| gRPC-Vertrag und Implementierung     | `src/main/proto/flood_monitor.proto`, `src/main/java/com/example/floodmonitor/grpc` |
+| Python gRPC-Client                   | `client/floodmonitor_cli.py`                                             |
 | API-Dokumentation                     | OpenAPI über Springdoc, live unter `/swagger-ui.html` und `/v3/api-docs` |
 | Projekt- und Simulationsdokumentation | [Dokumentation.md](Dokumentation.md)                                     |
 | ursprüngliche Aufgabenstellung        | [TASK.md](TASK.md)                                                       |
@@ -27,6 +29,41 @@ Voraussetzung: Java 17 oder neuer. Der Gradle Wrapper ist im Projekt enthalten.
 ```
 
 Die Anwendung startet unter `http://localhost:8080`.
+Der gRPC-Server wird im selben Prozess auf Port `9090` gestartet.
+
+## gRPC-Server und Python-Client
+
+Der Proto-Compiler wird beim Gradle-Build ausgeführt; ein sauberer Checkout benötigt kein manuelles `protoc`:
+
+```powershell
+.\gradlew.bat clean build
+.\gradlew.bat bootRun
+```
+
+Der gRPC-Port ist über `grpc.server.port` beziehungsweise `GRPC_SERVER_PORT` konfigurierbar (Standard `9090`). REST bleibt auf Port `8080`. gRPC ruft dieselbe `SimulationService` und dieselben Repositories wie REST auf. Eine Subscription erhält nur Messungen, die nach ihrer Registrierung neu gespeichert werden; sie startet keinen Simulator und spielt keine Historie ab. Die Listenerliste ist nebenläufigkeitsfest. Die Weitergabe erfolgt synchron und ohne wartende Queue: langsame Clients können den Simulationsaufruf verzögern, daher werden keine unbeschränkten Puffer aufgebaut. Bei Clientabbruch oder Deadline wird der Listener entfernt.
+
+Python-Client separat starten (Python 3.10+):
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r client/requirements.txt
+py -m grpc_tools.protoc -I src/main/proto --python_out=client --grpc_python_out=client src/main/proto/flood_monitor.proto
+```
+
+Im Clientverzeichnis ausführen, damit das generierte Paket gefunden wird:
+
+```powershell
+cd client
+py floodmonitor_cli.py stations
+py floodmonitor_cli.py station 1
+py floodmonitor_cli.py latest 1
+py floodmonitor_cli.py history 1 --limit 50
+py floodmonitor_cli.py alerts --level WARNING
+py floodmonitor_cli.py subscribe 1
+```
+
+Bei Unary-Aufrufen gilt standardmäßig ein 10-Sekunden-Deadline (`--timeout` anpassbar). Streaming kann mit `Ctrl+C` beendet werden. Client und Server sprechen direkt über gRPC; der REST-Endpunkt ist kein Vermittler. Ein Browser kann die native gRPC-API nicht unmittelbar verwenden, weil Browser keinen allgemeinen HTTP/2-gRPC-Transport mit den erforderlichen gRPC-Frames und Trailers anbieten; dafür wäre gRPC-Web mit Proxy nötig.
 
 | URL                                          | Inhalt                                           |
 | -------------------------------------------- | ------------------------------------------------ |
@@ -45,6 +82,8 @@ In `src/main/resources/application.properties` ist aktuell nur `server.port=8080
 | --------------------- | --------:| --------------------------------------- |
 | `simulation.interval` | `10000`  | Simulationsintervall in Millisekunden   |
 | `simulation.enabled`  | `true`   | Simulation aktivieren oder deaktivieren |
+| `grpc.server.port`   | `9090`   | gRPC-Port |
+| `measurement.max-age` | `30000` | Maximales Messwertalter für aktuelle Alerts in Millisekunden |
 
 Zum Beispiel mit verkürztem Intervall:
 
@@ -74,7 +113,7 @@ Ablauf einer API-Anfrage: **Controller → Service → Repository**. Der Control
 
 **Station:** `id`, `stationName`, `timestamp`, `waterLevel`, `waterTemperature`, `unit`, `batteryLevel`, `flowRate`, `status`, `warnLevel`, `precipitationRate`, `waterRiseRate`, `river` und Aktivstatus.
 
-Die fünf Startstationen heißen Station Vienna, Station Linz, Station Salzburg, Station Graz und Station Innsbruck. Ihre IDs sind `1` bis `5`. Wasserstände werden in Metern (`m`) gespeichert, Niederschlag in `mm/h`. Das `river`-Feld ist bei den Startstationen derzeit nicht befüllt.
+Die fünf Startstationen heißen Station Vienna, Station Linz, Station Salzburg, Station Graz und Station Innsbruck. Ihre IDs sind `1` bis `5`. Die Flüsse sind Donau, Donau, Salzach, Mur und Inn. Wasserstände werden in Metern (`m`) gespeichert, Niederschlag in `mm/h`.
 
 **Measurement:** `timestamp`, `waterLevel`, `flowRate`, `rainfall` und `warningLevel`. Java-seitig heißen die letzten beiden Werte `precipitationRate` und `warnLevel`.
 
@@ -92,7 +131,7 @@ Die Regeln sind in `service/SimulationService.java` implementiert:
 - Der Pegel verändert sich durch eine kleine Gauß-Zufallsschwankung und den Niederschlagseinfluss. Er wird nicht negativ und auf zwei Nachkommastellen gerundet.
 - Der Durchfluss orientiert sich am Wasserstand (`Wasserstand × 1,5`) mit kleiner Zufallsabweichung und bleibt mindestens null.
 - Der Akku sinkt pro Lauf zufällig um 0,1 bis 0,5 Prozentpunkte. Unter 10 % wird der Status `MAINTENANCE` gesetzt.
-- `DEACTIVATED` und `FAILED` werden übersprungen; dabei wird `UNKNOWN` gesetzt und keine neue Messung gespeichert. `MAINTENANCE` stoppt die Simulation derzeit nicht.
+- `DEACTIVATED`, `FAILED` und `MAINTENANCE` werden übersprungen; für diese Stationen wird keine neue Messung gespeichert.
 
 ### Warnstufen
 

@@ -15,9 +15,14 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Random;
 import java.util.ArrayList;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiConsumer;
 
 @Service
 public class SimulationService {
+    private final CopyOnWriteArrayList<BiConsumer<String, Measurement>> measurementListeners = new CopyOnWriteArrayList<>();
+    public void addMeasurementListener(BiConsumer<String, Measurement> listener) { measurementListeners.add(listener); }
+    public void removeMeasurementListener(BiConsumer<String, Measurement> listener) { measurementListeners.remove(listener); }
 
     private static final String[] STATION_NAMES = {
             "Station Vienna", "Station Linz", "Station Salzburg",
@@ -31,6 +36,8 @@ public class SimulationService {
     private final double CRITICAL_VALUE = 4.2;  // Ab 4.2m = CRITICAL
     @Value("${simulation.enabled:true}")
     private boolean simulationEnabled;
+    @Value("${measurement.max-age:30000}")
+    private long measurementMaxAgeMillis;
 
     public SimulationService(StationRepository stationRepository, MeasurementRepository measurementRepository) {
         this.stationRepository = stationRepository;
@@ -58,6 +65,7 @@ public class SimulationService {
             station.setBatteryLevel(100.0);
             station.setFlowRate(station.getWaterLevel() * 1.5);
             station.setStatus("ACTIVE");
+            station.setRiver(new String[]{"Donau", "Donau", "Salzach", "Mur", "Inn"}[i]);
 
             // Initiale Werte für Simulation
             station.setPrecipitationRate(0.0);
@@ -77,7 +85,7 @@ public class SimulationService {
         String timestamp = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
 
         for (Station station : stationRepository.findAll()) {
-            if ("DEACTIVATED".equals(station.getStatus()) || "FAILED".equals(station.getStatus())) {
+            if ("DEACTIVATED".equals(station.getStatus()) || "FAILED".equals(station.getStatus()) || "MAINTENANCE".equals(station.getStatus())) {
                 station.setWarnLevel("UNKNOWN"); // Keine gültige Messung
                 continue;
             }
@@ -122,6 +130,8 @@ public class SimulationService {
             stationRepository.save(station);
             measurementRepository.save(station.getId(), new Measurement(timestamp, station.getWaterLevel(),
                     station.getFlowRate(), station.getPrecipitationRate(), station.getWarnLevel()));
+            Measurement stored = measurementRepository.findLatestByStationId(station.getId()).orElseThrow();
+            measurementListeners.forEach(listener -> listener.accept(station.getId(), stored));
         }
         System.out.println("Simulierte Messwerte & Warnstufen aktualisiert: " + timestamp);
     }
@@ -179,6 +189,12 @@ public class SimulationService {
                 new ApiException(HttpStatus.NOT_FOUND, "Für Station " + stationId + " existiert noch kein Messwert"));
     }
 
+    public List<Measurement> getMeasurements(String stationId, String from, String to, int limit, String warningLevel) {
+        return getFilteredMeasurements(stationId, from, to, limit, warningLevel);
+    }
+    public List<Station> listStations(String river, Boolean active, String level) { return getFilteredStations(river, active, level); }
+    public List<Station> listAlerts(String level, String river) { return getAlerts(level, river); }
+
     // 3. Historische Messwerte mit Parametern (from, to, limit, warningLevel) filtern
     public List<Measurement> getFilteredMeasurements(String stationId, String from, String to, int limit, String warningLevel) {
         requireStation(stationId);
@@ -217,6 +233,8 @@ public class SimulationService {
     public List<Station> getAlerts(String warningLevel, String river) {
         validateWarningLevel(warningLevel);
         return stationRepository.findAll().stream()
+                .filter(s -> measurementRepository.findLatestByStationId(s.getId()).map(m ->
+                        java.time.Duration.between(parseInstant(m.getTimestamp()), Instant.now()).toMillis() <= measurementMaxAgeMillis).orElse(false))
                 .filter(s -> !"NORMAL".equalsIgnoreCase(s.getWarnLevel()) && !"UNKNOWN".equalsIgnoreCase(s.getWarnLevel()))
                 .filter(s -> warningLevel == null || warningLevel.equalsIgnoreCase(s.getWarnLevel()))
                 .filter(s -> river == null || river.equalsIgnoreCase(s.getRiver()))

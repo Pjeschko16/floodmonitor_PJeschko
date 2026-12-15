@@ -3,3 +3,6 @@
 /build/
 /build/classes/java/main/
 /build/classes/java/test/
+.venv/
+client/flood_monitor_pb2.py
+client/flood_monitor_pb2_grpc.py
