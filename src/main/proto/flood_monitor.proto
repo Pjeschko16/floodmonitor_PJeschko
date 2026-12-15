@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package floodmonitor.v1;
+option java_package = "com.example.floodmonitor.grpc.proto";
+option java_multiple_files = true;
+
+import "google/protobuf/timestamp.proto";
+
+service FloodMonitorService {
+  rpc ListStations(ListStationsRequest) returns (ListStationsResponse);
+  rpc GetStation(GetStationRequest) returns (Station);
+  rpc GetLatestMeasurement(GetLatestMeasurementRequest) returns (Measurement);
+  rpc ListMeasurements(ListMeasurementsRequest) returns (ListMeasurementsResponse);
+  rpc ListAlerts(ListAlertsRequest) returns (ListAlertsResponse);
+  rpc SubscribeMeasurements(SubscribeMeasurementsRequest) returns (stream Measurement);
+}
+enum WarningLevel { WARNING_LEVEL_UNSPECIFIED = 0; NORMAL = 1; WARNING = 2; CRITICAL = 3; UNKNOWN = 4; }
+enum StationStatus { STATION_STATUS_UNSPECIFIED = 0; ONLINE = 1; MAINTENANCE = 2; OFFLINE = 3; }
+message Station {
+  string id = 1; string name = 2; string river = 3; bool is_active = 4;
+  double water_level = 5; double flow_rate = 6; double precipitation = 7;
+  double battery_level = 8; StationStatus status = 9; WarningLevel warning_level = 10;
+  google.protobuf.Timestamp timestamp = 11; double warning_threshold = 12; double critical_threshold = 13;
+}
+message Measurement {
+  string station_id = 1; google.protobuf.Timestamp timestamp = 2;
+  double water_level = 3; double discharge = 4; double precipitation = 5;
+  double battery_level = 6; StationStatus status = 7; WarningLevel warning_level = 8;
+}
+message ListStationsRequest { optional string river = 1; optional bool is_active = 2; optional WarningLevel warning_level = 3; }
+message ListStationsResponse { repeated Station stations = 1; }
+message GetStationRequest { string station_id = 1; }
+message GetLatestMeasurementRequest { string station_id = 1; }
+message ListMeasurementsRequest {
+  string station_id = 1; google.protobuf.Timestamp from = 2; google.protobuf.Timestamp to = 3;
+  optional int32 limit = 4; optional WarningLevel warning_level = 5;
+}
+message ListMeasurementsResponse { repeated Measurement measurements = 1; }
+message ListAlertsRequest { optional string river = 1; optional WarningLevel warning_level = 2; }
+message ListAlertsResponse { repeated Station stations = 1; }
+message SubscribeMeasurementsRequest { string station_id = 1; optional WarningLevel warning_level = 2; }
